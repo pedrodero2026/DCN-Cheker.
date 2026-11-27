@@ -4,7 +4,7 @@ services:
     name: verificador-dcns
     runtime: python
     plan: free
-     rootDir: tai-pronto-para-publicar/src
+    rootDir: tai-pronto-para-publicar/src
     buildCommand: pip install -r requirements.txt
     startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
     healthCheckPath: /api/saude
