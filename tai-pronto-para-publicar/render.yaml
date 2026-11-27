@@ -1,0 +1,24 @@
+# Blueprint do Render. Este arquivo fica na RAIZ do repositório; o projeto fica na pasta src/.
+services:
+  - type: web
+    name: verificador-dcns
+    runtime: python
+    plan: free
+    rootDir: src
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/saude
+    autoDeploy: true
+    envVars:
+      - key: SECRET_KEY
+        generateValue: true
+      - key: COOKIE_SECURE
+        value: "1"
+      - key: MOCK_AI
+        value: "0"
+      - key: GEMINI_MODEL
+        value: gemini-3.8-flash
+      - key: DATABASE_URL   # endereço do banco no Neon (postgresql://...)
+        sync: false
+      - key: GEMINI_API_KEY # chave do Google AI Studio
+        sync: false
