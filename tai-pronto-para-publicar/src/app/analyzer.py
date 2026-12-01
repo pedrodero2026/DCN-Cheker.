@@ -1,6 +1,8 @@
 """Análise de alinhamento entre questões e DCN usando Google Gemini."""
 import json
+import os
 import re
+import time
 
 from . import config
 from .schemas import QuestaoAnalisada, RelatorioDCN
@@ -45,7 +47,7 @@ def _build_prompt(dcn_text: str, doc_text: str) -> str:
 
 def _mock_report(doc_text: str) -> RelatorioDCN:
     """Resposta determinística para testes sem chave de API."""
-    matches = re.findall(r"(?m)^\s*(?:quest[aã]o\s*)?(\d{1,2})\s*[\).:-]", doc_text, flags=re.IGNORECASE)
+    matches = re.findall(r"(?m)^\s*\(?(?:quest[aã]o|q\.?)?\s*(\d{1,2})\s*[\).:\-–—]", doc_text, flags=re.IGNORECASE)
     numeros = list(dict.fromkeys(matches)) or ["1"]
     questoes = [
         QuestaoAnalisada(
@@ -78,19 +80,39 @@ def analisar(dcn_text: str, doc_text: str) -> RelatorioDCN:
         raise ConfigError("O serviço de análise não está configurado. Fale com o administrador.")
 
     from google import genai
-    from google.genai import types
+    from google.genai import errors, types
 
     client = genai.Client(api_key=config.GEMINI_API_KEY)
-    response = client.models.generate_content(
-        model=config.GEMINI_MODEL,
-        contents=_build_prompt(dcn_text, doc_text),
-        config=types.GenerateContentConfig(
-            system_instruction=SYSTEM_INSTRUCTION,
-            temperature=0.2,
-            response_mime_type="application/json",
-            response_schema=RelatorioDCN,
-        ),
+    cfg = types.GenerateContentConfig(
+        system_instruction=SYSTEM_INSTRUCTION,
+        temperature=0.2,
+        response_mime_type="application/json",
+        response_schema=RelatorioDCN,
     )
+    prompt = _build_prompt(dcn_text, doc_text)
+
+    # O Gemini às vezes responde 503 (alta demanda) ou 429 (limite). Esses erros
+    # costumam passar em segundos, então tentamos de novo antes de desistir.
+    # Se existir GEMINI_FALLBACK_MODEL, as últimas tentativas usam esse modelo.
+    modelos = [config.GEMINI_MODEL] * 3
+    reserva = os.getenv("GEMINI_FALLBACK_MODEL", "").strip()
+    if reserva and reserva != config.GEMINI_MODEL:
+        modelos += [reserva] * 2
+    pausas = [2, 4, 8, 8]
+
+    ultimo_erro = None
+    response = None
+    for i, modelo in enumerate(modelos):
+        try:
+            response = client.models.generate_content(model=modelo, contents=prompt, config=cfg)
+            break
+        except errors.APIError as exc:
+            ultimo_erro = exc
+            if getattr(exc, "code", None) not in (429, 500, 503, 504) or i == len(modelos) - 1:
+                raise
+            time.sleep(pausas[min(i, len(pausas) - 1)])
+    if response is None:
+        raise ultimo_erro
 
     if getattr(response, "parsed", None) is not None:
         return response.parsed
