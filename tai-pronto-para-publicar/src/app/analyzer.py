@@ -72,6 +72,14 @@ def _mock_report(doc_text: str) -> RelatorioDCN:
     )
 
 
+def _e_timeout(exc: Exception) -> bool:
+    """Reconhece estouro de tempo / queda de conexão, que vale a pena repetir."""
+    nome = type(exc).__name__.lower()
+    return isinstance(exc, TimeoutError) or any(
+        p in nome for p in ("timeout", "connecterror", "remoteprotocol", "readerror")
+    )
+
+
 def analisar(dcn_text: str, doc_text: str) -> RelatorioDCN:
     if config.MOCK_AI:
         return _mock_report(doc_text)
@@ -82,7 +90,6 @@ def analisar(dcn_text: str, doc_text: str) -> RelatorioDCN:
     from google import genai
     from google.genai import errors, types
 
-    client = genai.Client(api_key=config.GEMINI_API_KEY)
     cfg = types.GenerateContentConfig(
         system_instruction=SYSTEM_INSTRUCTION,
         temperature=0.2,
@@ -91,8 +98,15 @@ def analisar(dcn_text: str, doc_text: str) -> RelatorioDCN:
     )
     prompt = _build_prompt(dcn_text, doc_text)
 
-    # O Gemini às vezes responde 503 (alta demanda) ou 429 (limite). Esses erros
-    # costumam passar em segundos, então tentamos de novo antes de desistir.
+    # Limites de tempo (o Render corta a requisição perto de 100 s):
+    #  - cada tentativa espera no máximo GEMINI_TIMEOUT_S (padrão 50 s);
+    #  - o conjunto de tentativas respeita um teto total de 85 s.
+    tempo_tentativa = float(os.getenv("GEMINI_TIMEOUT_S", "50"))
+    teto_total = 85.0
+    inicio = time.monotonic()
+
+    # O Gemini às vezes responde 503 (alta demanda) ou 429 (limite), ou demora demais.
+    # Esses casos costumam passar em segundos, então tentamos de novo antes de desistir.
     # Se existir GEMINI_FALLBACK_MODEL, as últimas tentativas usam esse modelo.
     modelos = [config.GEMINI_MODEL] * 3
     reserva = os.getenv("GEMINI_FALLBACK_MODEL", "").strip()
@@ -103,16 +117,29 @@ def analisar(dcn_text: str, doc_text: str) -> RelatorioDCN:
     ultimo_erro = None
     response = None
     for i, modelo in enumerate(modelos):
+        restante = teto_total - (time.monotonic() - inicio)
+        if restante < 10:
+            break
+        espera = min(tempo_tentativa, restante - 1)
         try:
+            client = genai.Client(
+                api_key=config.GEMINI_API_KEY,
+                http_options=types.HttpOptions(timeout=int(espera * 1000)),
+            )
             response = client.models.generate_content(model=modelo, contents=prompt, config=cfg)
             break
         except errors.APIError as exc:
             ultimo_erro = exc
-            if getattr(exc, "code", None) not in (429, 500, 503, 504) or i == len(modelos) - 1:
+            if getattr(exc, "code", None) not in (429, 500, 503, 504):
                 raise
+        except Exception as exc:  # tempo esgotado ou falha de rede
+            if not _e_timeout(exc):
+                raise
+            ultimo_erro = exc
+        if i < len(modelos) - 1:
             time.sleep(pausas[min(i, len(pausas) - 1)])
     if response is None:
-        raise ultimo_erro
+        raise ultimo_erro or RuntimeError("A IA não respondeu a tempo.")
 
     if getattr(response, "parsed", None) is not None:
         return response.parsed
