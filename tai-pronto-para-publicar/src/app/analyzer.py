@@ -118,7 +118,10 @@ def analisar(dcn_text: str, doc_text: str) -> RelatorioDCN:
 
     ultimo_erro = None
     response = None
+    esgotados = set()  # modelos que estouraram a cota diária (429): não adianta repetir
     for i, modelo in enumerate(modelos):
+        if modelo in esgotados:
+            continue
         restante = teto_total - (time.monotonic() - inicio)
         if restante < 15:
             break
@@ -132,8 +135,14 @@ def analisar(dcn_text: str, doc_text: str) -> RelatorioDCN:
             break
         except errors.APIError as exc:
             ultimo_erro = exc
-            if getattr(exc, "code", None) not in (429, 500, 503, 504):
+            codigo = getattr(exc, "code", None)
+            if codigo not in (429, 500, 503, 504):
                 raise
+            if codigo == 429:
+                # Cota estourada neste modelo. Cada tentativa gasta a cota, então
+                # passamos direto para o modelo reserva, sem pausa e sem repetir.
+                esgotados.add(modelo)
+                continue
         except Exception as exc:  # tempo esgotado ou falha de rede
             if not _e_timeout(exc):
                 raise
