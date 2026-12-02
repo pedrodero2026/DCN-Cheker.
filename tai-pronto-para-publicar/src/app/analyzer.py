@@ -98,27 +98,29 @@ def analisar(dcn_text: str, doc_text: str) -> RelatorioDCN:
     )
     prompt = _build_prompt(dcn_text, doc_text)
 
-    # Limites de tempo (o Render corta a requisição perto de 100 s):
-    #  - cada tentativa espera no máximo GEMINI_TIMEOUT_S (padrão 50 s);
-    #  - o conjunto de tentativas respeita um teto total de 85 s.
-    tempo_tentativa = float(os.getenv("GEMINI_TIMEOUT_S", "50"))
-    teto_total = 85.0
+    # A análise de uma prova pode levar de 30 s a mais de 1 minuto no Gemini.
+    # Por isso cada tentativa tem um prazo generoso (GEMINI_TIMEOUT_S, padrão 110 s)
+    # e o conjunto de tentativas tem um teto total (GEMINI_TETO_S, padrão 170 s).
+    # Um prazo curto demais faz o próprio Google responder 504 DEADLINE_EXCEEDED.
+    tempo_tentativa = float(os.getenv("GEMINI_TIMEOUT_S", "110"))
+    teto_total = float(os.getenv("GEMINI_TETO_S", "170"))
     inicio = time.monotonic()
 
-    # O Gemini às vezes responde 503 (alta demanda) ou 429 (limite), ou demora demais.
-    # Esses casos costumam passar em segundos, então tentamos de novo antes de desistir.
-    # Se existir GEMINI_FALLBACK_MODEL, as últimas tentativas usam esse modelo.
-    modelos = [config.GEMINI_MODEL] * 3
+    # Erros passageiros (503 alta demanda, 429 limite, 500, 504 ou queda de conexão)
+    # são repetidos. Se existir GEMINI_FALLBACK_MODEL, as tentativas alternam entre
+    # o modelo principal e o reserva.
     reserva = os.getenv("GEMINI_FALLBACK_MODEL", "").strip()
     if reserva and reserva != config.GEMINI_MODEL:
-        modelos += [reserva] * 2
+        modelos = [config.GEMINI_MODEL, reserva, config.GEMINI_MODEL, reserva]
+    else:
+        modelos = [config.GEMINI_MODEL] * 3
     pausas = [2, 4, 8, 8]
 
     ultimo_erro = None
     response = None
     for i, modelo in enumerate(modelos):
         restante = teto_total - (time.monotonic() - inicio)
-        if restante < 10:
+        if restante < 15:
             break
         espera = min(tempo_tentativa, restante - 1)
         try:
